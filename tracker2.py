@@ -15,7 +15,7 @@ import diag
 import atexit, urllib.request
 
 APP = '프로밀리아 가이드 트래커'
-VER = '2.2.0'   # 11-28: 원본 해상도 조각 그림으로 정밀 비교 · 후보 여러 곳 비교 · 익명 인식 통계 · 2.1.2: 덜 뚜렷한 후보도 두 번 연속 같은 자리면 붙음 (3440×1440 진단) · 2.1.1: 미니맵 테두리 오인식 거르기 · 기본 자리 번갈아 시험
+VER = '2.3.0'   # 11-28: 다른 기기 연결(사이트 서버 중계 · 연결 코드 6자리) · 인식 통계 스위치가 눌리지 않던 것 고침 · 2.2.2: 지도 그림 판이 바뀌면 받아 둔 그림을 버리고 다시 받음 · 2.2.1: 통계 전송 중복 방지 · 조각 그림을 뒤에서 받음(받는 동안 위치 인식이 멈추지 않게) · 2.2.0: 원본 해상도 조각 그림으로 정밀 비교 · 후보 여러 곳 비교 · 익명 인식 통계 · 2.1.2: 덜 뚜렷한 후보도 두 번 연속 같은 자리면 붙음 (3440×1440 진단) · 2.1.1: 미니맵 테두리 오인식 거르기 · 기본 자리 번갈아 시험
 PORT = 46822
 MAP_URL = 'https://azprguide.xyz/map'   # 11-27: 사이트 새 주소 (지도 자료는 locator.py 가 받음)
 # 새 버전 안내 (updater.py · 11-27): 이 저장소 Releases 에서 앞말 없는 태그(2.1.0 · v2.1.0)만 이 트래커의 새 버전으로 봄 — 메모리 트래커는 'mem-' 태그
@@ -48,6 +48,10 @@ class St:
     quit = False
     cfg = {'auto': True}
     hwnd = None
+    remote = 'off'           # 다른 기기 연결: off · wait(연결 중) · on · error
+    viewers = 0
+    remote_msg = ''
+    remote_restart = False
 
 
 def load_cfg():
@@ -131,7 +135,9 @@ def worker():
             St.game = 'off'; St.pos = None; loc.cur = None; setstate('nogame', '게임 창을 찾는 중…'); time.sleep(1); continue
         St.game = 'on'; x, y, w, h = r
         Stats.res = f'{w}x{h}'
-        threading.Thread(target=Stats.send, daemon=True).start() if time.time() - Stats.last > 900 else None
+        if time.time() - Stats.last > 900:
+            Stats.last = time.time()   # 2.2.1: 먼저 시각을 찍어 전송 스레드가 여러 개 뜨지 않게 (보낼 것이 없어도 15분 뒤에 다시 봄)
+            threading.Thread(target=Stats.send, args=(True,), daemon=True).start()
         if (w, h) != wsize or miss % 40 == 12:                         # 창 크기가 바뀌었거나 오래 못 찾으면 미니맵 테두리를 다시 찾음 (21:9 등)
             wsize = (w, h)
             try:
@@ -194,6 +200,16 @@ async def read_frame(r):
     return op, bytes(data)
 
 
+def pos_msg():
+    """지도에 보내는 위치 메시지 (이 PC 의 지도 연결 · 다른 기기 연결 공용 · 예전 트래커와 같은 형식)"""
+    msg = {'t': 'pos', 'app': 'promilia-tracker', 'v': 1, 'ver': VER, 'state': St.state, 'msg': St.msg, 'src': 'screen', 'gacha': St.gacha_count}
+    if St.state == 'lock' and St.pos and time.time() - St.since < 2:
+        msg.update(x=round(float(St.pos[0]), 2), y=round(float(St.pos[1]), 2), z=round(float(St.pos[2]), 2))
+        if St.city:
+            msg['scene'] = St.city
+    return json.dumps(msg, ensure_ascii=False)
+
+
 async def client(r, w):
     counted = False
     try:
@@ -225,12 +241,7 @@ async def client(r, w):
                         pass
         task = asyncio.create_task(rx()); last = None
         while not task.done() and not St.quit:
-            msg = {'t': 'pos', 'app': 'promilia-tracker', 'v': 1, 'ver': VER, 'state': St.state, 'msg': St.msg, 'src': 'screen', 'gacha': St.gacha_count}
-            if St.state == 'lock' and St.pos and time.time() - St.since < 2:
-                msg.update(x=round(float(St.pos[0]), 2), y=round(float(St.pos[1]), 2), z=round(float(St.pos[2]), 2))
-                if St.city:
-                    msg['scene'] = St.city
-            s = json.dumps(msg, ensure_ascii=False)
+            s = pos_msg()
             if s != last:
                 w.write(frame(s)); await w.drain(); last = s
             await asyncio.sleep(0.05)
@@ -267,6 +278,8 @@ def main():
     diag.init(St.cfg, HERE, VER)                                         # 진단 로그 (동의했을 때만 · diag.py)
     threading.Thread(target=server_thread, daemon=True).start()
     threading.Thread(target=worker, daemon=True).start()
+    import relay                                                     # 다른 기기 연결 (2.3.0 · 공용 relay.py · 켜 두었을 때만 사이트 서버에 붙음)
+    relay.start(St, pos_msg, VER, diag.log)
     try:                                                             # 관측 기록 모으기 (화면 글자 인식)
         import gacha_ocr
         gacha_ocr.start(St, HERE, game_rect)
@@ -284,8 +297,8 @@ def main():
         upd.start_auto()                                             # 켤 때 + 켜 둔 동안 6시간마다 조용히 확인 (설정에서 끌 수 있음)
         ico = os.path.join(getattr(sys, '_MEIPASS', HERE), 'assets', 'tracker.ico')
         gui.App(St, save_cfg, {'app': APP, 'ver': VER, 'port': PORT, 'map': MAP_URL, 'ico': ico, 'admin': lambda: True, 'diag': diag,
-                               'upd': upd, 'repo_url': upd.repo_page(), 'toggles': [('auto', '게임 창 자동 찾기'), ('stats', '인식 통계 익명으로 보내기')],
-                               'info': f'웹소켓 ws://127.0.0.1:{PORT} · 연결 허용: azprguide.xyz · azur-promilia.pages.dev\n게임 화면의 미니맵만 캡처해요 (메모리 읽기 없음 · 화면은 PC 밖으로 보내지 않음)\n인식 통계: 성공 · 실패 횟수와 이유 · 지도 이름 · 화면 해상도만 15분마다 익명으로 보내요 (위치 · 화면 없음 · 위 스위치로 끌 수 있음)'}).run()
+                               'upd': upd, 'repo_url': upd.repo_page(), 'remote': {'new_code': __import__('relay').new_code}, 'toggles': [('auto', '게임 창 자동 찾기'), ('stats', '인식 통계 익명으로 보내기')],
+                               'info': f'웹소켓 ws://127.0.0.1:{PORT} · 연결 허용: azprguide.xyz · azur-promilia.pages.dev\n게임 화면의 미니맵만 캡처해요 (메모리 읽기 없음 · 화면은 PC 밖으로 보내지 않음)\n인식 통계: 성공 · 실패 횟수와 이유 · 지도 이름 · 화면 해상도만 15분마다 익명으로 보내요 (위치 · 화면 없음 · 위 스위치로 끌 수 있음)\n다른 기기 연결: 켜 둔 동안만 위치를 사이트 서버(azprguide.xyz)를 거쳐 코드로 연결한 기기에 전달해요 (저장하지 않음)'}).run()
 
 
 if __name__ == '__main__':

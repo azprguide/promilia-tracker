@@ -127,7 +127,7 @@ class MapData:
         self.tex = m.get('tex')            # 게임 지도 그림 가로 화소 (미니맵 축척 계산)
         self.tiles = int(m.get('tiles') or 0)   # 원본 조각 그림 칸 수(가로 = 세로) · 0 이면 조각 없음(base 가 이미 원본 크기)
         self.dir = os.path.join(cache, self.id)
-        self.tc = OrderedDict(); self.bad = set(); self.lock = threading.Lock()
+        self.tc = OrderedDict(); self.bad = set(); self.pending = set(); self.lock = threading.Lock()
         d = self.dir
         base = Image.open(os.path.join(d, 'base.webp')).convert('RGB')
         self.fc = feat(base.resize((COARSE, COARSE), Image.BILINEAR))
@@ -147,10 +147,15 @@ class MapData:
         if (r, c) in self.bad or not (0 <= r < self.tiles and 0 <= c < self.tiles):
             return None
         p = os.path.join(self.dir, f't_{r}_{c}.webp')
+        if not os.path.exists(p) or os.path.getsize(p) == 0:
+            # 2.2.1: 조각 그림은 뒤에서 받음 — 받는 동안(최대 8초)은 이 조각 없이 예전 방식(base 그림)으로 계속 찾고, 다 받으면 다음 번부터 씀
+            with self.lock:
+                if (r, c) in self.pending:
+                    return None
+                self.pending.add((r, c))
+            threading.Thread(target=self._fetch, args=(r, c, p), daemon=True).start()
+            return None
         try:
-            if not os.path.exists(p) or os.path.getsize(p) == 0:
-                raw = urllib.request.urlopen(urllib.request.Request(BASE + f'{self.id}/t_{r}_{c}.webp', headers={'User-Agent': 'PromiliaTracker2'}), timeout=8).read()
-                open(p, 'wb').write(raw)
             im = Image.open(p).convert('RGB')
             if im.width != tpx:
                 im = im.resize((tpx, tpx), Image.BILINEAR)
@@ -161,6 +166,16 @@ class MapData:
             while len(self.tc) > HI_LRU:
                 self.tc.popitem(last=False)
         return im
+
+    def _fetch(self, r, c, p):
+        try:
+            raw = urllib.request.urlopen(urllib.request.Request(BASE + f'{self.id}/t_{r}_{c}.webp', headers={'User-Agent': 'PromiliaTracker2'}), timeout=8).read()
+            tmp = p + '.part'; open(tmp, 'wb').write(raw); os.replace(tmp, p)   # 다 받은 뒤에 이름을 바꿈(반쯤 받은 파일을 읽지 않게)
+        except Exception:
+            self.bad.add((r, c))
+        finally:
+            with self.lock:
+                self.pending.discard((r, c))
 
     def world(self, u, v):
         """지도 그림 위치(0~1) → 월드 (x, y, z)"""
@@ -185,6 +200,20 @@ def ensure_cache(cache, log=lambda s: None):
     D = json.load(open(dj, encoding='utf-8'))
     for m in D['maps']:
         d = os.path.join(cache, str(m['id'])); os.makedirs(d, exist_ok=True)
+        # 2.2.2: 지도 그림 판(data.json maps[].iv · 지형은 h 의 범위 값)이 받아 둔 것과 다르면 옛 그림을 버리고 다시 받음 — 게임이 지도 그림을 바꿨을 때
+        #   판 기록(img.ver)이 없는 예전 폴더는 지금 그림을 그 판으로 봄(처음 한 번은 다시 받지 않음)
+        ver = json.dumps([m.get('iv'), m.get('h')], sort_keys=True); vp = os.path.join(d, 'img.ver')
+        try:
+            old = open(vp, encoding='utf-8').read() if os.path.exists(vp) else None
+            if old is not None and old != ver:
+                log(f"{m['name']} 지도 그림이 바뀌어 다시 받는 중…")
+                for f in os.listdir(d):
+                    if f.endswith('.webp') or f.endswith('.part'):
+                        os.remove(os.path.join(d, f))
+            if old != ver:
+                open(vp, 'w', encoding='utf-8').write(ver)
+        except Exception:
+            pass
         for f in ['base.webp'] + (['h.webp'] if m.get('h') else []):
             p = os.path.join(d, f)
             if not os.path.exists(p) or os.path.getsize(p) == 0:

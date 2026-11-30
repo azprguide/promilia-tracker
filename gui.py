@@ -1,9 +1,10 @@
 """프로밀리아 가이드 트래커 화면 — 두 트래커 공용 (promilia-tracker2 화면 인식 · promilia-tracker 메모리에 같은 파일 · tkinter)
 트래커마다 다른 것은 meta 로 받음: app · ver · port · map · ico · admin(권한 확인) · admin_msg · diag(diag 모듈) · upd(updater.Updater)
   · repo_url(GitHub 버튼) · toggles([(설정 키, 이름)]) · info(고급 설정 아래 안내 글) · gacha_hint(관측 기록 카드 안내) · lite(관측 기록 카드 숨김)
+  · remote({'new_code': 함수} · 있으면 '다른 기기 연결' 카드 · 11-28) — 상태는 St.remote(off · wait · on · error) · St.viewers · St.remote_msg
 
 라운디드 스퀘어 카드 · 버튼은 캔버스에 직접 그림 (작은 R · 프로밀리아 가이드 사이트와 같은 금색 · 어두운 배경)
-글꼴: Noto Serif KR(사이트와 같은 글꼴 · Windows 11 기본 포함) → 없으면 맑은 고딕
+글꼴: Pretendard(11-28 사용자 지시 · 가변 글꼴 Pretendard Variable) — exe 안 assets/PretendardVariable.ttf 를 이 프로그램 안에서만 불러옴(설치하지 않음 · Windows 10 에서도 같은 글꼴 · SIL OFL 1.1 · assets/OFL.txt) → 그래도 없으면 맑은 고딕
 아이콘: 선으로 그린 벡터 아이콘(연결 · 다시 찾기 · 종료 · 지도 · 위치) — 그림 파일 없이 캔버스에 그림
 """
 import math, os, subprocess, sys, time, webbrowser
@@ -59,12 +60,26 @@ def icon(cv, kind, cx, cy, s, col, tag):
             cv.create_oval(cx + px_ - r_, cy + py_ - r_, cx + px_ + r_, cy + py_ + r_, outline=col, width=w, tags=tag)
         cv.create_line(cx - h * .45, cy - h * .41, cx - h * .45, cy + h * .41, **kw)
         cv.create_line(cx + h * .5, cy - h * .06, cx + h * .5, cy + h * .05, cx - h * .2, cy + h * .4, **kw)
+    elif kind == 'tablet':                    # 다른 기기 연결 (태블릿 · 11-28)
+        rrect(cv, cx - h * .62, cy - h * .92, cx + h * .62, cy + h * .92, h * .2, fill='', outline=col, width=w, tags=tag)
+        cv.create_line(cx - h * .18, cy + h * .62, cx + h * .18, cy + h * .62, **kw)
     elif kind == 'star':                      # 로고 ✦
         k = h; pts = []
         for i in range(8):
             a = math.pi / 2 + i * math.pi / 4; rr = k if i % 2 == 0 else k * .26
             pts += [cx + rr * math.cos(a), cy - rr * math.sin(a)]
         cv.create_polygon(pts, fill=col, outline='', tags=tag)
+
+
+def load_font():
+    """exe 에 넣은 글꼴(Pretendard Variable · 가변 글꼴 하나에 굵기 여러 개)을 이 프로그램 안에서만 씀 (FR_PRIVATE · 시스템에 설치하지 않음 · 끝나면 사라짐)"""
+    base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(base, 'assets', 'PretendardVariable.ttf')
+    if os.path.isfile(path):
+        try:
+            __import__('ctypes').windll.gdi32.AddFontResourceExW(path, 0x10, 0)
+        except Exception:
+            pass
 
 
 class App:
@@ -74,11 +89,12 @@ class App:
             ctypes = __import__('ctypes'); ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
+        load_font()                                                      # 사이트 글꼴 (Tk 를 만들기 전에)
         self.root = tk.Tk(); self.root.title(meta['app']); self.root.configure(bg=C['bg']); self.root.resizable(False, False)
         self.k = max(1.0, self.root.winfo_fpixels('1i') / 96)           # 화면 배율
         fams = set(tkfont.families(self.root))
-        self.ff = 'Noto Serif KR' if 'Noto Serif KR' in fams else 'Malgun Gothic'
-        self.fb = 'Noto Serif KR SemiBold' if 'Noto Serif KR SemiBold' in fams else self.ff
+        self.ff = 'Pretendard Variable' if 'Pretendard Variable' in fams else 'Malgun Gothic'   # 11-28: Noto Serif KR → Pretendard (사용자 지시)
+        self.fb = 'Pretendard Variable SemiBold' if 'Pretendard Variable SemiBold' in fams else self.ff
         try:
             self.root.iconbitmap(default=meta.get('ico', ''))
         except Exception:
@@ -238,6 +254,36 @@ class App:
         cv.create_text(P(x1 + 18), P(y + 132), text=cl, anchor='w', fill=C['tx2'], font=self.font(12))
         self.button('map', x1 + 18, y + 152, x2 - 18, y + 194, '프로밀리아 가이드 지도 열기', 'map', 'gold')
         y += 228
+        if self.meta.get('remote'):                      # 다른 기기 연결 (11-28 · 트래커 2.3.0): 사이트 서버 중계로 태블릿 · 휴대폰의 맵스에 내 위치 — 켜면 6자리 코드
+            on = bool(S.cfg.get('remote', False)); top = y
+            rid = rrect(cv, P(x1), P(y), P(x2), P(y + 10), P(R), fill=C['card'], outline=C['gold2'] if on else C['line'])
+            icon(cv, 'tablet', P(x1 + 30), P(y + 28), P(18), C['gold'] if on else C['tx3'], 'rmi')
+            cv.create_text(P(x1 + 48), P(y + 28), text='다른 기기 연결', anchor='w', fill=C['tx'], font=self.font(16, True))
+            self.toggle('remote', x2 - 18 - 40 - 50, y + 17, '켜기' if not on else '끄기', on); self.btns['remote'] = (x2 - 18 - 90, y + 12, x2 - 18, y + 44)
+            y += 52
+            if on:
+                code = S.cfg.get('remote_code') or ''
+                rrect(cv, P(x1 + 18), P(y), P(x2 - 18), P(y + 64), P(RB), fill=C['card2'], outline='')
+                cv.create_text(P(x1 + 34), P(y + 32), text='연결 코드', anchor='w', fill=C['tx2'], font=self.font(12, True))
+                cv.create_text(P((x1 + x2) / 2 + 30), P(y + 32), text='  '.join(code), fill=C['gold'], font=self.font(26, True, True))
+                y += 76
+                st = getattr(S, 'remote', 'off'); n = getattr(S, 'viewers', 0)
+                txt, col = {'on': (f'다른 기기 {n}대가 보고 있어요' if n else '연결됨 — 다른 기기에서 맵스 → 내 위치 → 외부 기기 연결에 코드를 입력하세요', C['grn'] if n else C['tx2']),
+                            'error': (getattr(S, 'remote_msg', '') or '서버에 연결하지 못했어요 — 잠시 뒤 다시 시도해요', C['red'])}.get(st, ('사이트 서버에 연결하는 중…', C['warn']))
+                t = cv.create_text(P(x1 + 18), P(y), text=txt, anchor='nw', fill=col, font=self.font(12), width=P(x2 - x1 - 36))
+                y = cv.bbox(t)[3] / self.k + 10
+                bw = (x2 - x1 - 36 - 8) / 2
+                self.button('rm_copy', x1 + 18, y, x1 + 18 + bw, y + 36, '코드 복사', 'down', 'dark')
+                self.button('rm_new', x1 + 26 + bw, y, x2 - 18, y + 36, '새 코드', 'refresh', 'dark')
+                y += 44
+                t = cv.create_text(P(x1 + 18), P(y), text='위치만 사이트 서버를 거쳐 전달돼요(저장하지 않음). 다른 기기가 보고 있을 때만 보내요. 코드를 아는 사람은 내 위치를 볼 수 있으니 바꾸고 싶으면 「새 코드」를 누르세요.', anchor='nw', fill=C['tx3'], font=self.font(11), width=P(x2 - x1 - 36))
+                y = cv.bbox(t)[3] / self.k + 6
+            else:
+                t = cv.create_text(P(x1 + 18), P(y - 6), text='켜면 태블릿 · 휴대폰의 맵스에서 코드로 내 위치를 볼 수 있어요 (네트워크가 달라도 돼요)', anchor='nw', fill=C['tx2'], font=self.font(12), width=P(x2 - x1 - 36))
+                y = cv.bbox(t)[3] / self.k + 4
+            y += 14
+            cv.delete(rid); rid = rrect(cv, P(x1), P(top), P(x2), P(y), P(R), fill=C['card'], outline=C['gold2'] if on else C['line']); cv.tag_lower(rid)
+            y += 14
         lite = self.meta.get('lite')                     # 트래커 2: 관측 기록 기능 없음 — 카드를 그리지 않음
         if not lite:
             rrect(cv, P(x1), P(y), P(x2), P(y + 124), P(R), fill=C['card'], outline=C['line'])
@@ -326,8 +372,20 @@ class App:
             webbrowser.open(self.meta['repo_url'])
         elif k == 'adv':
             self.adv = not self.adv
-        elif k in ('auto', 'motion', 'autoupdate'):
+        elif k in ('auto', 'motion', 'autoupdate') or k in [t[0] for t in (self.meta.get('toggles') or [])]:   # 11-28: meta 의 토글(인식 통계 등)도 눌리게
             S.cfg[k] = not S.cfg.get(k, True); self.save()
+        elif k == 'remote' and self.meta.get('remote'):
+            S.cfg['remote'] = not S.cfg.get('remote', False)
+            if S.cfg['remote'] and not S.cfg.get('remote_code'):
+                S.cfg['remote_code'] = self.meta['remote']['new_code']()
+            self.save()
+        elif k == 'rm_new' and self.meta.get('remote'):
+            S.cfg['remote_code'] = self.meta['remote']['new_code'](); self.save(); S.remote_restart = True
+        elif k == 'rm_copy':
+            try:
+                self.root.clipboard_clear(); self.root.clipboard_append(S.cfg.get('remote_code') or ''); self.note = ''
+            except Exception:
+                pass
         elif k == 'upd_chk' and self.meta.get('upd'):
             self.meta['upd'].check()
         elif k == 'upd_page' and self.meta.get('upd'):
@@ -361,7 +419,8 @@ class App:
         S = self.St; live = S.state == 'lock' and S.pos and time.time() - S.since < 2
         U = getattr(S, 'upd', None) or {}
         sig = (S.game, S.server, S.state, S.msg, S.clients, S.error, S.city, S.debug, S.gacha_count, S.gacha_status, tuple(round(v, 2) for v in S.pos) if live else None, self.hover, self.adv,
-               U.get('state'), U.get('msg'), U.get('hide'), S.cfg.get('diag'), S.cfg.get('diag_ver'), self.note)
+               U.get('state'), U.get('msg'), U.get('hide'), S.cfg.get('diag'), S.cfg.get('diag_ver'), self.note,
+               S.cfg.get('remote'), S.cfg.get('remote_code'), getattr(S, 'remote', ''), getattr(S, 'viewers', 0), getattr(S, 'remote_msg', ''), S.cfg.get('stats'))
         if sig != self.sig:
             self.sig = sig; self.draw()
         # 새 버전이 처음 확인되면 작업 표시줄 아이콘을 깜빡여 알림 (창을 내려 둔 경우 · 11-27)
