@@ -12,6 +12,7 @@
 - UID 는 화면 왼쪽 아래 'UID:…' 글자를 읽음
 """
 import difflib, json, os, re, subprocess, tempfile, threading, time, urllib.request, calendar
+import tls   # 12-02: 인증서 목록(Windows + certifi) — 공용 tls.py
 
 SITE = 'https://azur-promilia.pages.dev'
 ROWS = 5
@@ -103,7 +104,7 @@ class Names:
     def __init__(self, cache):
         p = os.path.join(cache, 'gacha.json'); os.makedirs(cache, exist_ok=True)
         try:
-            raw = urllib.request.urlopen(urllib.request.Request(SITE + '/img/g/codex/gacha.json', headers={'User-Agent': 'PromiliaTracker2'}), timeout=30).read(); open(p, 'wb').write(raw)
+            raw = tls.get(SITE + '/img/g/codex/gacha.json', 30, 'PromiliaTracker2'); open(p, 'wb').write(raw)
         except Exception:
             if not os.path.exists(p):
                 raise

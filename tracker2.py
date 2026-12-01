@@ -13,9 +13,10 @@ import asyncio, base64, hashlib, json, os, struct, sys, time, threading
 import ctypes, ctypes.wintypes as W
 import diag
 import atexit, urllib.request
+import tls   # 12-02: 인증서 목록(Windows + certifi) — 공용 tls.py
 
 APP = '프로밀리아 가이드 트래커'
-VER = '2.3.0'   # 11-28: 다른 기기 연결(사이트 서버 중계 · 연결 코드 6자리) · 인식 통계 스위치가 눌리지 않던 것 고침 · 2.2.2: 지도 그림 판이 바뀌면 받아 둔 그림을 버리고 다시 받음 · 2.2.1: 통계 전송 중복 방지 · 조각 그림을 뒤에서 받음(받는 동안 위치 인식이 멈추지 않게) · 2.2.0: 원본 해상도 조각 그림으로 정밀 비교 · 후보 여러 곳 비교 · 익명 인식 통계 · 2.1.2: 덜 뚜렷한 후보도 두 번 연속 같은 자리면 붙음 (3440×1440 진단) · 2.1.1: 미니맵 테두리 오인식 거르기 · 기본 자리 번갈아 시험
+VER = '2.3.1'   # 12-02: 인증서 검사 실패(certificate has expired) PC 에서도 지도 자료를 받게 — 최신 인증서 목록(certifi)을 함께 씀(tls.py) · 11-28: 다른 기기 연결(사이트 서버 중계 · 연결 코드 6자리) · 인식 통계 스위치가 눌리지 않던 것 고침 · 2.2.2: 지도 그림 판이 바뀌면 받아 둔 그림을 버리고 다시 받음 · 2.2.1: 통계 전송 중복 방지 · 조각 그림을 뒤에서 받음(받는 동안 위치 인식이 멈추지 않게) · 2.2.0: 원본 해상도 조각 그림으로 정밀 비교 · 후보 여러 곳 비교 · 익명 인식 통계 · 2.1.2: 덜 뚜렷한 후보도 두 번 연속 같은 자리면 붙음 (3440×1440 진단) · 2.1.1: 미니맵 테두리 오인식 거르기 · 기본 자리 번갈아 시험
 PORT = 46822
 MAP_URL = 'https://azprguide.xyz/map'   # 11-27: 사이트 새 주소 (지도 자료는 locator.py 가 받음)
 # 새 버전 안내 (updater.py · 11-27): 이 저장소 Releases 에서 앞말 없는 태그(2.1.0 · v2.1.0)만 이 트래커의 새 버전으로 봄 — 메모리 트래커는 'mem-' 태그
@@ -91,7 +92,7 @@ class Stats:
             cls.ok = 0; cls.fail = {}; cls.maps = {}; cls.hi = {}; cls.last = time.time()
         try:
             req = urllib.request.Request(STATS_URL, data=json.dumps(body, ensure_ascii=False).encode(), headers={'content-type': 'application/json', 'User-Agent': 'PromiliaTracker2/' + VER}, method='POST')
-            urllib.request.urlopen(req, timeout=8).read()
+            tls.urlopen(req, timeout=8).read()
         except Exception:
             pass
 

@@ -8,6 +8,7 @@
 - 높이(y): 3D 보기용 지형 높이 그림(h.webp · 16비트)에서 읽음 (없으면 0)
 """
 import io, json, math, os, time, threading, urllib.request
+import tls   # 12-02: 인증서 목록(Windows + certifi) — 공용 tls.py
 from collections import OrderedDict
 import numpy as np
 from PIL import Image, ImageFilter
@@ -169,7 +170,7 @@ class MapData:
 
     def _fetch(self, r, c, p):
         try:
-            raw = urllib.request.urlopen(urllib.request.Request(BASE + f'{self.id}/t_{r}_{c}.webp', headers={'User-Agent': 'PromiliaTracker2'}), timeout=8).read()
+            raw = tls.get(BASE + f'{self.id}/t_{r}_{c}.webp', 8, 'PromiliaTracker2')
             tmp = p + '.part'; open(tmp, 'wb').write(raw); os.replace(tmp, p)   # 다 받은 뒤에 이름을 바꿈(반쯤 받은 파일을 읽지 않게)
         except Exception:
             self.bad.add((r, c))
@@ -190,7 +191,7 @@ class MapData:
 def ensure_cache(cache, log=lambda s: None):
     """지도 자료를 사이트에서 받아 exe 옆 maps/ 에 보관 (data.json 은 매번 새로 · 그림은 없을 때만)"""
     os.makedirs(cache, exist_ok=True)
-    get = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'PromiliaTracker2'}), timeout=30).read()
+    get = lambda u: tls.get(u, 30, 'PromiliaTracker2')   # 12-02: 지도 자료 받기 — 인증서 검사 실패(certificate has expired) PC 대책
     dj = os.path.join(cache, 'data.json')
     try:
         log('지도 목록을 받는 중…'); raw = get(BASE + 'data.json'); open(dj, 'wb').write(raw)

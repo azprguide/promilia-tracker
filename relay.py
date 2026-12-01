@@ -9,6 +9,7 @@
          St.remote_restart = True 이면 지금 연결을 끊고 새 코드로 다시 붙음 · 화면은 gui.py 의 '다른 기기 연결' 카드(meta['remote'] = {'new_code': relay.new_code})
 """
 import asyncio, base64, json, os, secrets, ssl, struct, threading, time, urllib.parse
+import tls as _tls   # 12-02: 인증서 목록(Windows + 최신 certifi) — 공용 tls.py
 
 RELAY = os.environ.get('PG_RELAY') or 'wss://azprguide.xyz'
 CODE_CH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -44,7 +45,7 @@ async def read_frame(r):
 
 async def _once(St, pos_msg, ver, log, code):
     u = urllib.parse.urlsplit(RELAY); tls = u.scheme == 'wss'; host = u.hostname; port = u.port or (443 if tls else 80)
-    r, w = await asyncio.wait_for(asyncio.open_connection(host, port, ssl=ssl.create_default_context() if tls else None, server_hostname=host if tls else None), 12)
+    r, w = await asyncio.wait_for(asyncio.open_connection(host, port, ssl=_tls.context() if tls else None, server_hostname=host if tls else None), 12)
     try:
         key = base64.b64encode(os.urandom(16)).decode()
         w.write(f'GET /api/live/ws?role=pc&code={code} HTTP/1.1\r\nHost: {u.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'

@@ -10,6 +10,7 @@ GitHub 저장소의 릴리스 목록에서 '이 트래커의 채널' 태그 중 
   고급 설정의 「업데이트 확인」으로 직접 확인 · 「켤 때 새 버전 확인」을 끄면 자동 확인을 하지 않음
 """
 import json, re, ssl, threading, time, urllib.request
+import tls as _tls
 
 RECHECK_SEC = 6 * 3600
 
@@ -77,7 +78,7 @@ class Updater:
                 self._set(state='check', msg='업데이트 확인 중…')
             req = urllib.request.Request(f'{self.api}/repos/{self.repo}/releases?per_page=30',
                                          headers={'User-Agent': f'PromiliaTracker/{self.ver}', 'Accept': 'application/vnd.github+json'})
-            with urllib.request.urlopen(req, timeout=15, context=ssl.create_default_context()) as r:
+            with _tls.urlopen(req, timeout=15) as r:   # 12-02: Windows 인증서 목록 + 최신 목록(certifi) — tls.py
                 rels = json.load(r)
             best = None
             for rel in rels if isinstance(rels, list) else []:
