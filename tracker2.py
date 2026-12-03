@@ -16,7 +16,7 @@ import atexit, urllib.request
 import tls   # 12-02: 인증서 목록(Windows + certifi) — 공용 tls.py
 
 APP = '프로밀리아 가이드 트래커'
-VER = '2.3.1'   # 12-02: 인증서 검사 실패(certificate has expired) PC 에서도 지도 자료를 받게 — 최신 인증서 목록(certifi)을 함께 씀(tls.py) · 11-28: 다른 기기 연결(사이트 서버 중계 · 연결 코드 6자리) · 인식 통계 스위치가 눌리지 않던 것 고침 · 2.2.2: 지도 그림 판이 바뀌면 받아 둔 그림을 버리고 다시 받음 · 2.2.1: 통계 전송 중복 방지 · 조각 그림을 뒤에서 받음(받는 동안 위치 인식이 멈추지 않게) · 2.2.0: 원본 해상도 조각 그림으로 정밀 비교 · 후보 여러 곳 비교 · 익명 인식 통계 · 2.1.2: 덜 뚜렷한 후보도 두 번 연속 같은 자리면 붙음 (3440×1440 진단) · 2.1.1: 미니맵 테두리 오인식 거르기 · 기본 자리 번갈아 시험
+VER = '2.3.2'   # 12-03: 미니맵이 없는 화면(연출 · 키보 포획 · 지도 없는 던전)에서 내 위치가 엉뚱한 곳(마을 등)으로 튀던 것 — 테두리가 안 보이면 새로 찾지 않음 · 마지막 위치에서 먼 자리는 두 번 확인 · 12-02: 인증서 검사 실패(certificate has expired) PC 에서도 지도 자료를 받게 — 최신 인증서 목록(certifi)을 함께 씀(tls.py) · 11-28: 다른 기기 연결(사이트 서버 중계 · 연결 코드 6자리) · 인식 통계 스위치가 눌리지 않던 것 고침 · 2.2.2: 지도 그림 판이 바뀌면 받아 둔 그림을 버리고 다시 받음 · 2.2.1: 통계 전송 중복 방지 · 조각 그림을 뒤에서 받음(받는 동안 위치 인식이 멈추지 않게) · 2.2.0: 원본 해상도 조각 그림으로 정밀 비교 · 후보 여러 곳 비교 · 익명 인식 통계 · 2.1.2: 덜 뚜렷한 후보도 두 번 연속 같은 자리면 붙음 (3440×1440 진단) · 2.1.1: 미니맵 테두리 오인식 거르기 · 기본 자리 번갈아 시험
 PORT = 46822
 MAP_URL = 'https://azprguide.xyz/map'   # 11-27: 사이트 새 주소 (지도 자료는 locator.py 가 받음)
 # 새 버전 안내 (updater.py · 11-27): 이 저장소 Releases 에서 앞말 없는 태그(2.1.0 · v2.1.0)만 이 트래커의 새 버전으로 봄 — 메모리 트래커는 'mem-' 태그
@@ -152,11 +152,16 @@ def worker():
                 loc.geom = None; St.debug = f'미니맵 자리 찾기 실패: {type(e).__name__}'; diag.log('error', where='ring', err=f'{type(e).__name__}: {e}')
         try:
             # 11-28: 찾은 테두리 자리로 6번 넘게 못 찾으면 기본 자리도 번갈아 시험 → 기본 자리에서 찾으면 찾은 테두리를 버림 (테두리 오인식에 묶여 있지 않게)
-            alt = bool(loc.geom) and miss >= 6 and miss % 2 == 1
+            #   12-03: 위치를 찾은 적 있는 테두리 자리(geom_ok)는 번갈아 시험하지 않음 — 미니맵이 없는 화면에서 기본 자리의 배경이 엉뚱한 곳과 맞던 것
+            alt = bool(loc.geom) and not loc.geom_ok and miss >= 6 and miss % 2 == 1
             bx = loc.crop_box(w, h, use_geom=not alt); img = capture.grab((x + bx[0], y + bx[1], x + bx[2], y + bx[3]))
-            res = loc.locate(img)
+            # 12-03 (2.3.2): 지도 전체에서 새로 찾기 전에 미니맵 테두리가 보이는지 확인 (테두리 자리를 알 때만)
+            rok = (lambda: loc.ring_present(lambda b: capture.grab((x + b[0], y + b[1], x + b[2], y + b[3])))) if loc.geom and not alt else None
+            res = loc.locate(img, rok)
             if res and alt:
                 diag.log('ring', drop=[int(v) for v in loc.geom], why='기본 자리에서 찾음'); loc.geom = None
+            elif res and loc.geom:
+                loc.geom_ok = True
             diag.frame(res, img, loc.info)
             if res:
                 Stats.ok += 1; Stats.add(Stats.maps, res[1].name); Stats.add(Stats.hi, getattr(loc, 'via', '') or 'base')

@@ -30,6 +30,11 @@ HI_LRU = 24             # 메모리에 둘 조각 수
 # 미니맵 둥근 테두리 (세로 2160 · 16:9 화면에서 잰 값): 가운데 (290, 246) · 반지름 184 — 화면 비율(21:9 · 32:9 · 16:10)이나 UI 배치가 달라도
 # 이 테두리를 화면에서 직접 찾아 미니맵 자리를 잡음(find_ring). 못 찾으면 예전처럼 '세로 비례 + 왼쪽 위' 자리
 RING_CX, RING_CY, RING_R = 290, 246, 184
+# 12-03 (2.3.2): 미니맵이 없는 화면(연출 · 키보 포획 · 지도 없는 던전)에서 미니맵 자리의 배경 그림이 엉뚱한 곳(마을 등)과 맞아 내 위치가 튀던 것 —
+#   ① 지도 전체에서 새로 찾기 전에 찾아 둔 테두리 자리에 둥근 테두리가 지금도 보이는지 봄(ring_present · 이 값 아래면 미니맵 없음)
+#   ② 새로 찾은 자리가 마지막 위치에서 멀면(다른 지도 · 지도 그림 3% 넘게) 연속 두 번 같은 자리여야 붙음
+RING_GATE = 0.035
+NEAR_LAST = 0.03
 
 
 def ring_score(a, R, angles=72):
@@ -68,6 +73,20 @@ def find_ring(img, k_lo, k_hi):
                 best = (float(s[iy, ix]), x0 + ix, y0 + iy, R2)
         sc, cx, cy, R = best
     return cx, cy, R, sc
+
+
+def ring_at(a, cx, cy, R, angles=96):
+    """회색조 그림 a 에서 가운데 (cx, cy) · 반지름 R 원 한 개의 테두리 점수 (ring_score 와 같은 식 · 한 점만)"""
+    H, W = a.shape; on = off = 0.0
+    for t in np.linspace(0, 2 * np.pi, angles, endpoint=False):
+        c, s = math.cos(t), math.sin(t)
+        for rr, wgt in ((R, 1.0), (R - 5, -0.5), (R + 5, -0.5)):
+            x, y = min(W - 1, max(0, int(round(cx + rr * c)))), min(H - 1, max(0, int(round(cy + rr * s))))
+            if wgt > 0:
+                on += a[y, x]
+            else:
+                off -= wgt * a[y, x]
+    return (on - off) / angles
 
 
 def icon_mask(t, m):
@@ -232,6 +251,28 @@ class Locator:
         self.geom = None           # 화면에서 찾은 미니맵 테두리 (가운데 x, 가운데 y, 반지름) · 게임 창 안쪽 좌표
         self.info = {}             # 마지막으로 못 찾은 이유와 점수 (진단 로그용 · diag.py)
         self.cand = {}             # 마지막 테두리 후보 (자리 · 점수 · 버린 이유) — 진단 로그용
+        self.geom_ok = False       # 12-03: 이 테두리 자리로 위치를 찾은 적이 있음(맞는 자리로 확인됨) — 다시 찾기에 실패해도 버리지 않음
+        self.last = None           # 12-03: 마지막으로 찾은 위치 (MapData, u, v) — 놓친 뒤에도 남김(멀리 튄 결과를 거르는 기준)
+        self.pend = None
+
+    def ring_present(self, grab):
+        """찾아 둔 테두리 자리(geom)에 둥근 테두리가 지금도 보이는지 → 점수 (자리 ±2px · 반지름 ±2px 중 가장 높은 값)
+        grab(box) = 게임 창 안쪽 좌표로 캡처 · 미니맵이 없는 화면(연출 · 키보 포획 · 지도 없는 던전)이면 낮음"""
+        cx, cy, R = (int(round(v)) for v in self.geom); m = R + 12
+        x0, y0 = max(0, cx - m), max(0, cy - m)
+        a = np.asarray(grab((x0, y0, cx + m, cy + m)).convert('L'), np.float32) / 255
+        return max(ring_at(a, cx - x0 + dx, cy - y0 + dy, R + dr) for dr in (-2, 0, 2) for dx in (-2, 0, 2) for dy in (-2, 0, 2))
+
+    def confirm(self, mp, u, v):
+        """지도 전체에서 새로 찾은 자리 — 마지막 위치 가까이면 바로, 멀면(다른 지도 · NEAR_LAST 넘게) 4초 안에 같은 자리가 한 번 더 나와야 붙음"""
+        L = self.last
+        if L and L[0] is mp and math.hypot(L[1] - u, L[2] - v) < NEAR_LAST:
+            return True
+        p = self.pend
+        if p and p[0] is mp and math.hypot(p[1] - u, p[2] - v) < 0.01 and time.time() - p[3] < 4:
+            return True
+        self.pend = (mp, u, v, time.time())
+        return False
 
     def detect(self, grab, w, h):
         """게임 화면에서 미니맵 테두리를 찾아 자리를 정함 (창 크기가 바뀌거나 오래 못 찾을 때) — grab(box) 는 창 안쪽 좌표로 캡처
@@ -244,7 +285,15 @@ class Locator:
         if ok:   # 11-28: 자리 · 크기가 말이 되는지 — 1080p 진단에서 배경의 밝은 무늬(점수 0.09~0.10)를 테두리로 잡아 미니맵 대신 풀숲을 자르던 것
             ok, why = self.plausible(cx, cy, R, w, h)
         self.cand = {'at': [int(cx), int(cy), int(R)], 'score': round(float(sc), 3), 'why': why}
-        self.geom = (cx, cy, R) if ok else None
+        # 12-03: 같은 창 크기에서 위치를 찾은 적 있는 테두리 자리(geom_ok)는 다시 찾기에 실패해도 그대로 둠 — 미니맵이 잠깐 없는 화면(연출 등)에서
+        #   테두리를 버리면 미니맵 자리 검사(ring_present)도 못 해 배경 그림이 엉뚱한 곳과 맞을 수 있음
+        #   다른 자리를 찾았어도 그 점수가 확인된 테두리 점수의 80% 아래면(배경 무늬를 잡은 것) 그대로 둠 — UI 크기를 바꾼 경우처럼 진짜 테두리면 점수가 비슷함
+        if self.geom_ok and self.geom and getattr(self, 'gsize', None) == (w, h) and (not ok or sc < getattr(self, 'gscore', 0) * 0.8):
+            self.cand['kept'] = True
+            return self.geom, sc
+        if not ok or self.geom != (cx, cy, R):
+            self.geom_ok = False
+        self.geom = (cx, cy, R) if ok else None; self.gsize = (w, h); self.gscore = float(sc)
         return self.geom, sc
 
     @staticmethod
@@ -356,8 +405,15 @@ class Locator:
         sec = max([r[0] for r in res[1:] if r[1] is not b[1] or math.hypot(r[2] - b[2], r[3] - b[3]) > 0.01] or [0.0])
         return b[0], b[1], b[2], b[3], b[0] / max(sec, 1e-6), b[4], b[5]
 
-    def locate(self, patch):
-        """미니맵 조각 → (점수, MapData, u, v) 또는 None. 붙어 있으면 둘레만, 아니면 전체에서"""
+    def locate(self, patch, ring_ok=None):
+        """미니맵 조각 → (점수, MapData, u, v) 또는 None. 붙어 있으면 둘레만, 아니면 전체에서
+        ring_ok() = 미니맵 테두리가 지금 보이는지(지도 전체에서 새로 찾기 전에만 부름 · None 이면 보지 않음 — 테두리 자리를 모를 때)"""
+        r = self._locate(patch, ring_ok)
+        if r:
+            self.last = (r[1], r[2], r[3])
+        return r
+
+    def _locate(self, patch, ring_ok):
         tx = texture(patch)
         if tx < 0.03:                                      # 밋밋한 화면(메뉴 · 로딩 · 가려짐) — 미니맵이 아님
             self.cur = None; self.info = {'why': '밋밋한 화면(메뉴·로딩·가려짐)', 'tex': round(tx, 3)}; return None
@@ -373,6 +429,14 @@ class Locator:
             if h and h[0] >= 0.55:
                 self.via = '조각으로 이어감'; self.cur = (mp, h[1], h[2]); return h[0], mp, h[1], h[2]
             self.cur = None
+        # 12-03 (2.3.2): 지도 전체에서 새로 찾기 전에 미니맵 테두리가 보이는지 — 안 보이면(연출 · 키보 포획 · 지도 없는 던전) 찾지 않음
+        if ring_ok is not None:
+            try:
+                rs = ring_ok()
+            except Exception:
+                rs = None
+            if rs is not None and rs < RING_GATE:
+                self.pend = None; self.info = {'why': '미니맵 테두리 안 보임(연출·지도 없는 곳)', 'tex': round(tx, 3), 'ring': round(float(rs), 3)}; return None
         # 2.2.0: 조각 그림이 있는 큰 지도는 후보 여러 곳을 원본 해상도로 비교해 고름 — 한 곳이 뚜렷하면(둘째의 1.12배↑) 바로 붙음
         cs = self.cands(patch)                                    # 지도 전체 후보 (한 번만 계산 · 아래 예전 방식도 같이 씀)
         try:
@@ -381,6 +445,8 @@ class Locator:
             hb = None
         if hb and hb[0] >= 0.5 and hb[4] >= 1.12:
             s, mp, u, v = hb[:4]
+            if not self.confirm(mp, u, v):                           # 12-03: 마지막 위치에서 멀면 한 번 더 확인
+                self.info = {'why': '먼 자리 확인 중(한 번 더 같은 자리면 붙음)', 'map': mp.name, 'hi': round(s, 3), 'hi_uniq': round(hb[4], 2)}; return None
             self.pend = None; self.cur = (mp, u, v); self.info = {}; self.via = '조각 비교로 찾음'
             return s, mp, u, v
         if hb:
@@ -403,13 +469,14 @@ class Locator:
         if s < (0.55 if uq >= 1.25 else 0.62):
             self.info = {'why': '정밀 맞추기 실패', 'map': mp.name, 'coarse': round(s0, 3), 'fine': round(s, 3), 'uniq': round(uq, 2)}
             return None
-        if uq < 1.25:
-            p = getattr(self, 'pend', None)
-            # 사이에 다른 자리(번갈아 시험하는 기본 자리 등)에서 실패해도 4초 안이면 이어서 봄
-            if not (p and p[0] is mp and math.hypot(p[1] - u2, p[2] - v2) < 0.01 and time.time() - p[3] < 4):
+        # 덜 뚜렷하거나(1.25배 아래) 마지막 위치에서 먼 자리(12-03)는 4초 안에 같은 자리가 한 번 더 나와야 붙음
+        #   사이에 다른 자리(번갈아 시험하는 기본 자리 등)에서 실패해도 4초 안이면 이어서 봄
+        p = self.pend
+        if (uq < 1.25 and not (p and p[0] is mp and math.hypot(p[1] - u2, p[2] - v2) < 0.01 and time.time() - p[3] < 4)) or (uq >= 1.25 and not self.confirm(mp, u2, v2)):
+            if uq < 1.25:
                 self.pend = (mp, u2, v2, time.time())
-                self.info = {'why': '후보 확인 중(한 번 더 같은 자리면 붙음)', 'map': mp.name, 'coarse': round(s0, 3), 'fine': round(s, 3), 'uniq': round(uq, 2)}
-                return None
+            self.info = {'why': '후보 확인 중(한 번 더 같은 자리면 붙음)', 'map': mp.name, 'coarse': round(s0, 3), 'fine': round(s, 3), 'uniq': round(uq, 2)}
+            return None
         self.pend = None
         self.cur = (mp, u2, v2); self.info = {}; self.via = '예전 방식으로 찾음'
         return s, mp, u2, v2
