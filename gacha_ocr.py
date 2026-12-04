@@ -165,11 +165,11 @@ def groups(rows):
 
 
 def chrono(grp):
-    """같은 분의 줄들(화면 순서 = 위에서 아래)을 관측한 순서(옛날 → 최근)로.
-    게임 화면은 최근 관측이 위지만, 10회 관측 한 번 안에서는 뽑힌 순서대로(첫 번째가 위) 보여 줌(트래커 1 의 기록 순번과 대조해 확인 · 11-26)
-    → 10줄씩 한 묶음으로 보고 묶음 순서만 뒤집음. 줄 수가 10의 배수가 아니면 1회 관측이 섞인 것이라 묶음을 알 수 없어, 위에서부터 10줄씩 자르고 남는 줄은 1회 관측으로 봄"""
-    blocks = [grp[i:i + 10] for i in range(0, len(grp) - len(grp) % 10, 10)] + [[r] for r in grp[len(grp) - len(grp) % 10:]]
-    return [r for b in reversed(blocks) for r in b]
+    """같은 분의 줄들(화면 순서 = 위에서 아래)을 관측한 순서(옛날 → 최근)로 — 화면 순서를 그대로 뒤집음.
+    12-04 (사용자 제보): 게임 기록은 10회 관측 한 번 안에서도 최근에 뽑힌 것이 위 — 예) 10연 1쪽 4번째 한요요(4성) · 2쪽 3번째 모르윈(5성)이면
+    모르윈 뒤로 7회(게임의 5성 카운트와 같음). 예전엔 「10연 안에서는 첫 번째가 위」로 보고 10줄 묶음 순서만 뒤집어 (2쪽, 1쪽) · (4쪽, 3쪽) … 처럼 쌓였음
+    (11-26 의 확인은 트래커 1 의 순번과 대조한 것인데, 그 순번도 같은 게임 목록 순서라 근거가 되지 못했음)"""
+    return list(reversed(grp))
 
 
 def merge(ty, scanned):
@@ -395,7 +395,8 @@ def on_message(data):
                     key = at * 100000 + r['p']; s = by.get(key, 0); by[key] = s + 1
                     out.append({'r': key, 's': s, 'i': r['i'], 't': r['t'], 'n': 1, 'p': r['p'], 'at': at, 'g': int(ty), 'u': uid})
     out.sort(key=lambda x: (x['at'], x['r'], x['s']))
-    return json.dumps({'t': 'gacha', 'v': 2, 'app': 'promilia-tracker', 'src': 'ocr', 'uid': uid, 'records': out}, ensure_ascii=False, separators=(',', ':'))
+    # v 3 (12-04): 10연 안 순서를 바로잡은 순번 — 사이트는 v 2 이하(예전 트래커)의 순번만 고쳐 씀
+    return json.dumps({'t': 'gacha', 'v': 3, 'app': 'promilia-tracker', 'src': 'ocr', 'uid': uid, 'records': out}, ensure_ascii=False, separators=(',', ':'))
 
 
 def start(St, here, game_rect):
