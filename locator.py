@@ -35,6 +35,8 @@ RING_CX, RING_CY, RING_R = 290, 246, 184
 #   ② 새로 찾은 자리가 마지막 위치에서 멀면(다른 지도 · 지도 그림 3% 넘게) 연속 두 번 같은 자리여야 붙음
 RING_GATE = 0.035
 NEAR_LAST = 0.03
+# 12-04 (2.3.4): 먼 자리 · 덜 뚜렷한 후보의 두 번째 확인 — 고정 4초였던 것을 20초로(느린 PC 는 지도 전체 찾기 한 번이 8초쯤) · 그동안 움직인 만큼(초당 15m) 같은 자리로 봄
+CONFIRM_SEC, CONFIRM_SPEED = 20.0, 15.0
 
 
 def ring_score(a, R, angles=72):
@@ -263,13 +265,22 @@ class Locator:
         a = np.asarray(grab((x0, y0, cx + m, cy + m)).convert('L'), np.float32) / 255
         return max(ring_at(a, cx - x0 + dx, cy - y0 + dy, R + dr) for dr in (-2, 0, 2) for dx in (-2, 0, 2) for dy in (-2, 0, 2))
 
+    def same_pend(self, mp, u, v):
+        """12-04 (2.3.4): 직전 후보(pend)와 같은 자리인지 — 기다린 시간(최대 CONFIRM_SEC)만큼 캐릭터가 움직였을 수 있어 거리 한도를 늘림
+        (사용자 진단 · 2.3.2 에서 미니맵을 전혀 못 찾음: 지도 전체 찾기 한 번에 8초쯤 걸리는 PC 라 「4초 안 · 지도 1% 안」 두 번째 확인이 늘 어긋났음
+         — 같은 PC 가 2.3.1 에서는 14,467 프레임 중 10,120 번 찾았고 2.3.2 에서는 1,809 프레임 중 0 번 · 「먼 자리 확인 중」 82 번 · 그 점수는 0.89 · 뚜렷함 1.7 로 맞는 자리였음)"""
+        p = self.pend
+        if not (p and p[0] is mp):
+            return False
+        dt = time.time() - p[3]
+        return dt < CONFIRM_SEC and math.hypot(p[1] - u, p[2] - v) < 0.01 + CONFIRM_SPEED * dt / max(mp.size[0], 1.0)
+
     def confirm(self, mp, u, v):
-        """지도 전체에서 새로 찾은 자리 — 마지막 위치 가까이면 바로, 멀면(다른 지도 · NEAR_LAST 넘게) 4초 안에 같은 자리가 한 번 더 나와야 붙음"""
+        """지도 전체에서 새로 찾은 자리 — 마지막 위치 가까이면 바로, 멀면(다른 지도 · NEAR_LAST 넘게) 다음 찾기에서 같은 자리가 한 번 더 나와야 붙음"""
         L = self.last
         if L and L[0] is mp and math.hypot(L[1] - u, L[2] - v) < NEAR_LAST:
             return True
-        p = self.pend
-        if p and p[0] is mp and math.hypot(p[1] - u, p[2] - v) < 0.01 and time.time() - p[3] < 4:
+        if self.same_pend(mp, u, v):
             return True
         self.pend = (mp, u, v, time.time())
         return False
@@ -472,7 +483,7 @@ class Locator:
         # 덜 뚜렷하거나(1.25배 아래) 마지막 위치에서 먼 자리(12-03)는 4초 안에 같은 자리가 한 번 더 나와야 붙음
         #   사이에 다른 자리(번갈아 시험하는 기본 자리 등)에서 실패해도 4초 안이면 이어서 봄
         p = self.pend
-        if (uq < 1.25 and not (p and p[0] is mp and math.hypot(p[1] - u2, p[2] - v2) < 0.01 and time.time() - p[3] < 4)) or (uq >= 1.25 and not self.confirm(mp, u2, v2)):
+        if (uq < 1.25 and not self.same_pend(mp, u2, v2)) or (uq >= 1.25 and not self.confirm(mp, u2, v2)):
             if uq < 1.25:
                 self.pend = (mp, u2, v2, time.time())
             self.info = {'why': '후보 확인 중(한 번 더 같은 자리면 붙음)', 'map': mp.name, 'coarse': round(s0, 3), 'fine': round(s, 3), 'uniq': round(uq, 2)}
