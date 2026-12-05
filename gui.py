@@ -82,6 +82,133 @@ def load_font():
             pass
 
 
+class Tray:
+    """작업 표시줄 알림 영역(트레이) 아이콘 (12-05 사용자 지시 「트레이로 최소화 · 둘 다」) — 추가 라이브러리 없이 Win32(Shell_NotifyIconW) 를 ctypes 로
+    아이콘은 따로 만든 보이지 않는 메시지 창의 스레드에서 다룸 · Tk 는 다른 스레드에서 부르면 안 되므로 누른 것은 self.ev 에 넣고 App.tick 이 0.1초마다 처리
+    왼쪽 클릭 · 두 번 클릭 = 창 열기 · 오른쪽 클릭 = 메뉴(열기 · 종료) · 탐색기가 다시 켜지면(TaskbarCreated) 아이콘을 다시 넣음"""
+    WM_TRAY = 0x8000 + 1
+
+    def __init__(self, tip, ico_path):
+        self.ev = []; self.hwnd = None; self.ok = False; self.tip = tip[:127]; self.ico_path = ico_path or ''
+        try:
+            import threading
+            th = threading.Thread(target=self._run, daemon=True); th.start()
+        except Exception:
+            pass
+
+    def _api(self):
+        import ctypes
+        from ctypes import wintypes as wt
+        u, s, k = ctypes.windll.user32, ctypes.windll.shell32, ctypes.windll.kernel32
+        LRESULT = ctypes.c_ssize_t
+        self.WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+        class NID(ctypes.Structure):
+            _fields_ = [('cbSize', wt.DWORD), ('hWnd', wt.HWND), ('uID', wt.UINT), ('uFlags', wt.UINT), ('uCallbackMessage', wt.UINT),
+                        ('hIcon', wt.HICON), ('szTip', wt.WCHAR * 128), ('dwState', wt.DWORD), ('dwStateMask', wt.DWORD),
+                        ('szInfo', wt.WCHAR * 256), ('uVersion', wt.UINT), ('szInfoTitle', wt.WCHAR * 64), ('dwInfoFlags', wt.DWORD),
+                        ('guidItem', ctypes.c_byte * 16), ('hBalloonIcon', wt.HICON)]
+
+        class WC(ctypes.Structure):
+            _fields_ = [('cbSize', wt.UINT), ('style', wt.UINT), ('lpfnWndProc', self.WNDPROC), ('cbClsExtra', ctypes.c_int), ('cbWndExtra', ctypes.c_int),
+                        ('hInstance', wt.HINSTANCE), ('hIcon', wt.HICON), ('hCursor', wt.HANDLE), ('hbrBackground', wt.HBRUSH),
+                        ('lpszMenuName', wt.LPCWSTR), ('lpszClassName', wt.LPCWSTR), ('hIconSm', wt.HICON)]
+        u.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]; u.DefWindowProcW.restype = LRESULT
+        u.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+        u.CreateWindowExW.restype = wt.HWND
+        u.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]; u.LoadImageW.restype = wt.HANDLE
+        u.LoadIconW.argtypes = [wt.HINSTANCE, wt.LPVOID]; u.LoadIconW.restype = wt.HICON
+        u.CreatePopupMenu.restype = wt.HMENU
+        u.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+        u.TrackPopupMenu.argtypes = [wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.LPVOID]
+        u.DestroyMenu.argtypes = [wt.HMENU]; u.SetForegroundWindow.argtypes = [wt.HWND]
+        u.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]; u.DestroyWindow.argtypes = [wt.HWND]
+        u.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+        u.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]; u.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+        u.RegisterWindowMessageW.argtypes = [wt.LPCWSTR]; u.RegisterWindowMessageW.restype = wt.UINT
+        s.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(NID)]; s.Shell_NotifyIconW.restype = wt.BOOL
+        k.GetModuleHandleW.argtypes = [wt.LPCWSTR]; k.GetModuleHandleW.restype = wt.HMODULE
+        return ctypes, wt, u, s, k, NID, WC
+
+    def _nid(self, flags):
+        n = self.NID(); n.cbSize = self.ctypes.sizeof(self.NID); n.hWnd = self.hwnd; n.uID = 1; n.uFlags = flags
+        n.uCallbackMessage = self.WM_TRAY; n.hIcon = self.hicon; n.szTip = self.tip
+        return n
+
+    def _add(self):
+        n = self._nid(0x1 | 0x2 | 0x4)                                      # NIF_MESSAGE | NIF_ICON | NIF_TIP
+        self.ok = bool(self.s.Shell_NotifyIconW(0, self.ctypes.byref(n)))    # NIM_ADD
+
+    def _run(self):
+        try:
+            ctypes, wt, u, s, k, self.NID, WC = self._api()
+            self.ctypes, self.u, self.s = ctypes, u, s
+            hinst = k.GetModuleHandleW(None)
+            self.hicon = u.LoadImageW(None, self.ico_path, 1, 16, 16, 0x10) if os.path.isfile(self.ico_path) else None   # IMAGE_ICON · LR_LOADFROMFILE
+            self.hicon = self.hicon or u.LoadIconW(None, ctypes.c_void_p(32512))                                          # IDI_APPLICATION
+            re_add = u.RegisterWindowMessageW('TaskbarCreated')
+
+            def proc(h, msg, wp, lp):
+                if msg == self.WM_TRAY:
+                    m = lp & 0xFFFF
+                    if m in (0x202, 0x203):                                     # WM_LBUTTONUP · WM_LBUTTONDBLCLK
+                        self.ev.append('show')
+                    elif m == 0x205:                                            # WM_RBUTTONUP → 메뉴
+                        menu = u.CreatePopupMenu(); u.AppendMenuW(menu, 0, 1, '창 열기'); u.AppendMenuW(menu, 0x800, 0, None); u.AppendMenuW(menu, 0, 2, '종료')
+                        pt = wt.POINT(); u.GetCursorPos(ctypes.byref(pt)); u.SetForegroundWindow(h)
+                        cmd = u.TrackPopupMenu(menu, 0x100 | 0x80 | 0x20, pt.x, pt.y, 0, h, None)   # TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN
+                        u.PostMessageW(h, 0, 0, 0); u.DestroyMenu(menu)
+                        if cmd == 1: self.ev.append('show')
+                        elif cmd == 2: self.ev.append('quit')
+                    return 0
+                if msg == re_add and re_add:
+                    self._add(); return 0
+                if msg == 0x0010:                                               # WM_CLOSE → 아이콘 빼고 끝
+                    s.Shell_NotifyIconW(2, ctypes.byref(self._nid(0))); u.DestroyWindow(h); return 0
+                if msg == 0x0002:                                               # WM_DESTROY
+                    u.PostQuitMessage(0); return 0
+                return u.DefWindowProcW(h, msg, wp, lp)
+            self._proc = self.WNDPROC(proc)                                     # 참조를 붙들어 둠(가비지 수거 방지)
+            wc = WC(); wc.cbSize = ctypes.sizeof(WC); wc.lpfnWndProc = self._proc; wc.hInstance = hinst; wc.lpszClassName = 'PromiliaTrackerTray'
+            u.RegisterClassExW(ctypes.byref(wc))
+            self.hwnd = u.CreateWindowExW(0, 'PromiliaTrackerTray', 'PromiliaTrackerTray', 0, 0, 0, 0, 0, None, None, hinst, None)
+            if not self.hwnd:
+                return
+            self._add()
+            msg = wt.MSG()
+            while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                u.TranslateMessage(ctypes.byref(msg)); u.DispatchMessageW(ctypes.byref(msg))
+        except Exception:
+            self.ok = False
+
+    def set_tip(self, tip):
+        tip = tip[:127]
+        if tip == self.tip or not self.ok:
+            self.tip = tip; return
+        self.tip = tip
+        try:
+            self.s.Shell_NotifyIconW(1, self.ctypes.byref(self._nid(0x4)))     # NIM_MODIFY · NIF_TIP
+        except Exception:
+            pass
+
+    def balloon(self, title, text):
+        """알림 풍선 (트레이로 처음 내렸을 때 · 새 버전) — Windows 10/11 에선 알림 센터 알림으로 보임"""
+        if not self.ok:
+            return
+        try:
+            n = self._nid(0x10); n.szInfoTitle = title[:63]; n.szInfo = text[:255]; n.dwInfoFlags = 0x1   # NIF_INFO · NIIF_INFO
+            self.s.Shell_NotifyIconW(1, self.ctypes.byref(n))
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            if self.hwnd:
+                self.u.PostMessageW(self.hwnd, 0x0010, 0, 0)
+        except Exception:
+            pass
+
+
 class App:
     def __init__(self, St, cfg_save, meta):
         self.St, self.save, self.meta = St, cfg_save, meta
@@ -107,7 +234,29 @@ class App:
         self.cv.bind('<MouseWheel>', lambda e: self.cv.yview_scroll(int(-e.delta / 120), 'units') if self.cv.bbox('all') and self.full_h > int(self.cv.cget('height')) else None)
         self.full_h = 0
         self.root.protocol('WM_DELETE_WINDOW', self.quit)
+        # 12-05 트레이: 창의 최소화(_) 버튼을 누르면 작업 표시줄에서 숨기고 알림 영역 아이콘으로 (고급 설정 「최소화하면 트레이로」 · 기본 켬)
+        self.tray = Tray(meta['app'], meta.get('ico', '')); self.in_tray = False
+        self.root.bind('<Unmap>', self.on_unmap); self.seen = False
+        self.root.bind('<Map>', lambda e: setattr(self, 'seen', True) if e.widget is self.root and self.root.state() == 'normal' else None)
         self.sig = None; self.tick()
+
+    def on_unmap(self, e):
+        # 창이 한 번은 보통 크기로 보인 뒤에만 (Windows 가 처음부터 최소화로 띄우면 트레이로 숨지 않고 작업 표시줄에 둠)
+        if e.widget is not self.root or self.in_tray or not self.seen or getattr(self, 'closing', False):
+            return
+        if self.root.state() == 'iconic' and self.St.cfg.get('tray', True) and self.tray.ok:
+            self.in_tray = True; self.root.withdraw()
+            if not self.St.cfg.get('tray_told'):                           # 처음 한 번만 안내
+                self.St.cfg['tray_told'] = True; self.save()
+                self.tray.balloon(self.meta['app'], '트래커는 계속 실행 중이에요. 작업 표시줄 오른쪽 알림 영역의 아이콘을 누르면 다시 열려요.')
+
+    def show_win(self):
+        self.in_tray = False
+        self.root.deiconify(); self.root.state('normal'); self.root.lift()
+        try:
+            self.root.attributes('-topmost', True); self.root.after(200, lambda: self.root.attributes('-topmost', False)); self.root.focus_force()
+        except Exception:
+            pass
 
     def px(self, v):
         return int(round(v * self.k))
@@ -207,8 +356,19 @@ class App:
         # 머리 카드
         rrect(cv, P(x1), P(y), P(x2), P(y + 182), P(R), fill=C['card'], outline=C['line'])
         icon(cv, 'star', P(x1 + 30), P(y + 34), P(24), C['gold'], 'logo')
-        cv.create_text(P(x1 + 50), P(y + 34), text=self.meta['app'], anchor='w', fill=C['tx'], font=self.font(19, True))
         vt = f"v{self.meta['ver']}"; vw = tkfont.Font(root=self.root, font=self.font(12, True)).measure(vt) / self.k + 18
+        # 12-05 제목 「프로밀리아 맵스 트래커 - 메모리 / 이미지」: ' - ' 뒤(종류)는 금색 · 버전 칩과 겹치면 글자를 줄임
+        name, _, kind = self.meta['app'].partition(' - ')
+        room = (x2 - 18 - vw - 10) - (x1 + 50)
+        for fs in range(19, 12, -1):
+            f1, f2 = self.font(fs, True), self.font(fs - 3, True)
+            w1 = tkfont.Font(root=self.root, font=f1).measure(name) / self.k
+            w2 = tkfont.Font(root=self.root, font=f2).measure('- ' + kind) / self.k + 7 if kind else 0
+            if w1 + w2 <= room: break
+        t1 = cv.create_text(P(x1 + 50), P(y + 34), text=name, anchor='w', fill=C['tx'], font=f1)
+        if kind:                                                             # 실제로 그려진 제목 끝(bbox)에서 띄움 — 글꼴 측정값과 그려진 폭이 달라 붙어 보였음
+            bx = cv.bbox(t1)[2] if cv.bbox(t1) else P(x1 + 50 + w1)
+            cv.create_text(bx + P(7), P(y + 35), text='- ' + kind, anchor='w', fill=C['gold'], font=f2)
         rrect(cv, P(x2 - 18 - vw), P(y + 22), P(x2 - 18), P(y + 46), P(RB), fill='', outline=C['line'])
         cv.create_text(P(x2 - 18 - vw / 2), P(y + 34), text=vt, fill=C['tx'], font=self.font(12, True))
         cv.create_line(P(x1 + 18), P(y + 62), P(x2 - 18), P(y + 62), fill=C['line'])
@@ -313,6 +473,7 @@ class App:
             y += 66
             for key, label in self.meta.get('toggles') or [('auto', '게임 창 자동 찾기')]:
                 self.toggle(key, x1 + 18, y, label, S.cfg.get(key, True)); y += 34
+            self.toggle('tray', x1 + 18, y, '최소화하면 트레이로 보내기 (알림 영역 아이콘)', S.cfg.get('tray', True)); y += 34   # 12-05
             up = self.meta.get('upd')
             if up:                                        # 새 버전 확인
                 self.toggle('autoupdate', x1 + 18, y, '켤 때 · 켜 둔 동안 새 버전 확인 (GitHub 릴리스)', S.cfg.get('autoupdate', True)); y += 34
@@ -372,7 +533,7 @@ class App:
             webbrowser.open(self.meta['repo_url'])
         elif k == 'adv':
             self.adv = not self.adv
-        elif k in ('auto', 'motion', 'autoupdate') or k in [t[0] for t in (self.meta.get('toggles') or [])]:   # 11-28: meta 의 토글(인식 통계 등)도 눌리게
+        elif k in ('auto', 'motion', 'autoupdate', 'tray') or k in [t[0] for t in (self.meta.get('toggles') or [])]:   # 11-28: meta 의 토글(인식 통계 등)도 눌리게
             S.cfg[k] = not S.cfg.get(k, True); self.save()
         elif k == 'remote' and self.meta.get('remote'):
             S.cfg['remote'] = not S.cfg.get('remote', False)
@@ -411,7 +572,7 @@ class App:
     def quit(self):
         if getattr(self, 'closing', False):
             return
-        self.closing = True; self.St.quit = True; self.root.after(150, self.root.destroy)
+        self.closing = True; self.St.quit = True; self.tray.close(); self.root.after(150, self.root.destroy)
 
     def tick(self):
         if self.St.quit:
@@ -420,7 +581,15 @@ class App:
         U = getattr(S, 'upd', None) or {}
         sig = (S.game, S.server, S.state, S.msg, S.clients, S.error, S.city, S.debug, S.gacha_count, S.gacha_status, tuple(round(v, 2) for v in S.pos) if live else None, self.hover, self.adv,
                U.get('state'), U.get('msg'), U.get('hide'), S.cfg.get('diag'), S.cfg.get('diag_ver'), self.note,
-               S.cfg.get('remote'), S.cfg.get('remote_code'), getattr(S, 'remote', ''), getattr(S, 'viewers', 0), getattr(S, 'remote_msg', ''), S.cfg.get('stats'))
+               S.cfg.get('remote'), S.cfg.get('remote_code'), getattr(S, 'remote', ''), getattr(S, 'viewers', 0), getattr(S, 'remote_msg', ''), S.cfg.get('stats'), S.cfg.get('tray'))
+        while self.tray.ev:                                                  # 트레이 아이콘에서 누른 것 (다른 스레드 → 여기서 처리)
+            ev = self.tray.ev.pop(0)
+            if ev == 'show':
+                self.show_win()
+            elif ev == 'quit':
+                return self.quit()
+        st = {'lock': '위치 찾음', 'search': '찾는 중'}.get(S.state, '')
+        self.tray.set_tip(f"{self.meta['app']} v{self.meta['ver']}" + (f'\n{S.msg}' if S.msg else (f'\n{st}' if st else '')))
         if sig != self.sig:
             self.sig = sig; self.draw()
         # 새 버전이 처음 확인되면 작업 표시줄 아이콘을 깜빡여 알림 (창을 내려 둔 경우 · 11-27)
@@ -431,6 +600,8 @@ class App:
                 __import__('ctypes').windll.user32.FlashWindow(hwnd, True)
             except Exception:
                 pass
+            if self.in_tray:                                                 # 12-05: 트레이에 있으면 작업 표시줄 깜빡임이 안 보이므로 알림 풍선
+                self.tray.balloon(self.meta['app'], f"새 버전 v{U.get('ver')} 이 나왔어요. 아이콘을 눌러 창을 연 뒤 「다운로드 페이지 열기」를 눌러 주세요.")
         self.root.after(100, self.tick)
 
     def run(self):
